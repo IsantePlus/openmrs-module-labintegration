@@ -1,10 +1,12 @@
 package org.openmrs.module.labintegration.api.advice;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import org.aopalliance.aop.Advice;
 import org.aopalliance.intercept.MethodInterceptor;
@@ -15,6 +17,7 @@ import org.openmrs.Encounter;
 import org.openmrs.EncounterProvider;
 import org.openmrs.Obs;
 import org.openmrs.Order;
+import org.openmrs.Provider;
 import org.openmrs.TestOrder;
 import org.openmrs.api.context.Context;
 import org.openmrs.module.labintegration.LabIntegrationConfig;
@@ -53,7 +56,7 @@ public class EncounterServiceRoundAdvice extends StaticMethodMatcherPointcutAdvi
 			
 			Encounter encounter = (Encounter) args[0];
 			log.debug("captured encounter " + encounter.getUuid());
-			if (encounter.getForm() == null) {
+			if (encounter.getForm() == null || !isFirstSave(encounter)) {
 				return methodInvocation.proceed();
 			}
 			
@@ -66,15 +69,6 @@ public class EncounterServiceRoundAdvice extends StaticMethodMatcherPointcutAdvi
 			Optional<Obs> destinationObs = encounter.getObs().stream()
 			        .filter(obs -> obs.getConcept().getConceptId().equals(DESTINATION_CONCEPT_ID)).findFirst();
 			if (destinationObs.isPresent() && OPENELIS_DESTINATION.equals(destinationObs.get().getValueText())) {
-				Set<Concept> testConcepts = new HashSet<>();
-				encounter.getObs().forEach(obs -> {
-					if (obs.getValueCoded() != null) {
-						if (obs.getValueCoded().getConceptClass().getName().equals(TEST_CLASS)) {
-							testConcepts.add(obs.getValueCoded());
-						}
-					}
-				});
-				
 				Optional<EncounterProvider> provider = encounter.getEncounterProviders().stream().findFirst();
 				if (!provider.isPresent()) {
 					log.warn("Lab encounter " + encounter.getUuid() + " has no providers, skipping order creation");
@@ -82,22 +76,55 @@ public class EncounterServiceRoundAdvice extends StaticMethodMatcherPointcutAdvi
 				}
 				
 				CareSetting careSetting = Context.getOrderService().getCareSetting(2);
-				Set<Order> orders = testConcepts.stream().map(testConcept -> {
-					TestOrder order = new TestOrder();
-					order.setConcept(testConcept);
-					order.setEncounter(encounter);
-					order.setPatient(encounter.getPatient());
-					order.setOrderer(provider.get().getProvider());
-					order.setCareSetting(careSetting);
-					return order;
-				}).collect(Collectors.toSet());
-				
-				encounter.setOrders(orders);
+				List<TestOrder> created = orderTickedTests(encounter, provider.get().getProvider(), careSetting);
+				log.info("Lab encounter " + encounter.getUuid() + ": " + created.size() + " new test order(s)");
 			}
 			
 			log.info("EncounterAdvice Completed Modifying the Form Encounter : " + labFormName);
 			return methodInvocation.proceed();
 		}
+	}
+	
+	/**
+	 * Lab orders are created when the Lab form is first saved, the save that labonfhir sends to the
+	 * LIS. Saving the encounter again, as an edit does, creates no orders.
+	 */
+	static boolean isFirstSave(Encounter encounter) {
+		return encounter.getEncounterId() == null;
+	}
+	
+	/**
+	 * Adds a test order for each test ticked in the encounter. Orders the encounter already holds are
+	 * kept, and a test that already has one is not ordered again.
+	 */
+	static List<TestOrder> orderTickedTests(Encounter encounter, Provider orderer, CareSetting careSetting) {
+		Set<Concept> alreadyOrdered = new HashSet<>();
+		for (Order existing : encounter.getOrders()) {
+			if (!Boolean.TRUE.equals(existing.getVoided()) && existing.getAction() != Order.Action.DISCONTINUE) {
+				alreadyOrdered.add(existing.getConcept());
+			}
+		}
+		
+		Set<Concept> testsToOrder = new LinkedHashSet<>();
+		for (Obs obs : encounter.getObs()) {
+			Concept test = obs.getValueCoded();
+			if (test != null && test.getConceptClass() != null && TEST_CLASS.equals(test.getConceptClass().getName())
+			        && !alreadyOrdered.contains(test)) {
+				testsToOrder.add(test);
+			}
+		}
+		
+		List<TestOrder> created = new ArrayList<>();
+		for (Concept test : testsToOrder) {
+			TestOrder order = new TestOrder();
+			order.setConcept(test);
+			order.setPatient(encounter.getPatient());
+			order.setOrderer(orderer);
+			order.setCareSetting(careSetting);
+			encounter.addOrder(order);
+			created.add(order);
+		}
+		return created;
 	}
 	
 	@Override
