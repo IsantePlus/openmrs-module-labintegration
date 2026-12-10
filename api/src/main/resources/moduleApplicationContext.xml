@@ -31,10 +31,7 @@
           class="org.springframework.transaction.interceptor.TransactionProxyFactoryBean">
         <property name="transactionManager" ref="transactionManager"/>
         <property name="target">
-            <bean class="org.openmrs.module.labintegration.api.impl.LabIntegrationServiceImpl">
-                <property name="openElisHL7Config" ref="OpenElisHL7Config"/>
-                <property name="orderSenderManager" ref="orderSenderManager"/>
-            </bean>
+            <bean class="org.openmrs.module.labintegration.api.impl.LabIntegrationServiceImpl"/>
         </property>
         <property name="preInterceptors" ref="serviceInterceptors"/>
         <property name="transactionAttributeSource" ref="transactionAttributeSource"/>
